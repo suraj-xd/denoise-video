@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# denoise-video: Remove background noise from video files using DeepFilterNet3
+# Usage: denoise-video <file1.MOV> [file2.MOV ...]
+# Output: Creates cleaned files in a "cleaned" subfolder next to the originals
+
+set -euo pipefail
+
+if [ $# -eq 0 ]; then
+  echo "Usage: denoise-video <video-file> [video-file ...]"
+  echo "  Removes background noise (fan, hiss, etc.) from video audio using DeepFilterNet3 AI."
+  echo "  Cleaned files are saved in a 'cleaned/' subfolder next to the originals."
+  exit 1
+fi
+
+# Check dependencies
+command -v ffmpeg >/dev/null || { echo "Error: ffmpeg not found. Install with: brew install ffmpeg"; exit 1; }
+command -v deepFilter >/dev/null || { echo "Error: deepFilter not found. Install with: uv tool install deepfilternet --python 3.11 --with 'torch==2.1.2' --with 'torchaudio==2.1.2' --with soundfile"; exit 1; }
+
+for input in "$@"; do
+  if [ ! -f "$input" ]; then
+    echo "Skipping: $input (not found)"
+    continue
+  fi
+
+  dir="$(cd "$(dirname "$input")" && pwd)"
+  base="$(basename "$input")"
+  outdir="$dir/cleaned"
+  mkdir -p "$outdir"
+
+  tmpwav="$(mktemp /tmp/denoise_XXXXXX.wav)"
+  trap "rm -f '$tmpwav' '${tmpwav%.wav}_DeepFilterNet3.wav'" EXIT
+
+  echo "Processing: $base"
+
+  # Extract audio as 48kHz mono WAV
+  ffmpeg -i "$input" -vn -ar 48000 -ac 1 -acodec pcm_s16le "$tmpwav" -y 2>/dev/null
+
+  # Run AI denoising
+  deepFilter "$tmpwav" -o /tmp/ 2>&1 | grep -E "Enhanced|Error"
+
+  cleaned="${tmpwav%.wav}_DeepFilterNet3.wav"
+  if [ ! -f "$cleaned" ]; then
+    echo "Error: DeepFilterNet failed for $base"
+    continue
+  fi
+
+  # Remux: original video + cleaned audio
+  ffmpeg -i "$input" -i "$cleaned" \
+    -c:v copy -map 0:v:0 -map 1:a:0 -c:a aac -b:a 192k -shortest \
+    "$outdir/$base" -y 2>/dev/null
+
+  # Cleanup temp files
+  rm -f "$tmpwav" "$cleaned"
+
+  echo "Done: $outdir/$base"
+done
+
+echo "All files processed."
